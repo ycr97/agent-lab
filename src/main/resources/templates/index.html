@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Java Agent Knowledge Base</title>
+    <link rel="stylesheet" th:href="@{/app.css}" href="/app.css">
+</head>
+<body>
+<div class="shell">
+    <aside class="sidebar">
+        <div class="sidebar-header">
+            <h1>Knowledge Base</h1>
+            <span class="doc-count" th:text="${#lists.size(documents)} + ' docs'">0 docs</span>
+        </div>
+
+        <form id="uploadForm" class="upload-form">
+            <label class="field-label" for="fileInput">Upload document</label>
+            <input id="fileInput" type="file" name="file" accept=".txt,.md,.pdf" required>
+            <button type="submit">Upload</button>
+            <p id="uploadStatus" class="form-status" role="status" aria-live="polite"></p>
+        </form>
+
+        <section class="documents" aria-label="Documents">
+            <div class="empty-state" th:if="${#lists.isEmpty(documents)}">
+                No documents yet.
+            </div>
+            <a class="document-row"
+               th:each="doc : ${documents}"
+               th:href="@{/documents/{id}(id=${doc.id})}">
+                <span class="document-name" th:text="${doc.filename}">document.md</span>
+                <span class="document-status" th:text="${doc.status}">READY</span>
+            </a>
+        </section>
+    </aside>
+
+    <main class="chat">
+        <header class="chat-header">
+            <div>
+                <h2>Chat</h2>
+                <p>Ask against your uploaded knowledge base.</p>
+            </div>
+            <span id="conversationStatus" class="conversation-status">No conversation</span>
+        </header>
+
+        <section id="messages" class="messages" aria-live="polite">
+            <div class="message assistant">
+                <div class="message-role">Assistant</div>
+                <div class="message-content">上传文档后，可以在这里提问。</div>
+            </div>
+        </section>
+
+        <form id="chatForm" class="composer">
+            <textarea id="messageInput" name="message" rows="3" placeholder="输入问题..." required></textarea>
+            <button type="submit">Send</button>
+        </form>
+    </main>
+</div>
+
+<script>
+    const uploadForm = document.querySelector("#uploadForm");
+    const uploadStatus = document.querySelector("#uploadStatus");
+    const chatForm = document.querySelector("#chatForm");
+    const messageInput = document.querySelector("#messageInput");
+    const messages = document.querySelector("#messages");
+    const conversationStatus = document.querySelector("#conversationStatus");
+
+    let conversationId = null;
+    let creatingConversation = null;
+
+    function appendMessage(role, content) {
+        const message = document.createElement("div");
+        message.className = `message ${role}`;
+
+        const label = document.createElement("div");
+        label.className = "message-role";
+        label.textContent = role === "user" ? "You" : "Assistant";
+
+        const body = document.createElement("div");
+        body.className = "message-content";
+        body.textContent = content;
+
+        message.append(label, body);
+        messages.append(message);
+        messages.scrollTop = messages.scrollHeight;
+        return body;
+    }
+
+    async function parseError(response) {
+        try {
+            const payload = await response.json();
+            return payload.message || payload.error || `Request failed: ${response.status}`;
+        } catch {
+            return `Request failed: ${response.status}`;
+        }
+    }
+
+    async function requestJson(url, options) {
+        const response = await fetch(url, options);
+        if (!response.ok) {
+            throw new Error(await parseError(response));
+        }
+        return response.json();
+    }
+
+    async function ensureConversation() {
+        if (conversationId) {
+            return conversationId;
+        }
+        if (!creatingConversation) {
+            // 首次发送消息时懒创建会话，避免用户只浏览/上传文档也产生空会话。
+            conversationStatus.textContent = "Creating conversation...";
+            creatingConversation = requestJson("/api/conversations", {method: "POST"})
+                .then((conversation) => {
+                    conversationId = conversation.id;
+                    conversationStatus.textContent = conversation.title || "Conversation ready";
+                    return conversationId;
+                })
+                .finally(() => {
+                    creatingConversation = null;
+                });
+        }
+        return creatingConversation;
+    }
+
+    uploadForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const submitButton = uploadForm.querySelector("button");
+        const formData = new FormData(uploadForm);
+
+        uploadStatus.textContent = "Uploading...";
+        submitButton.disabled = true;
+        try {
+            // 上传成功后直接刷新，让服务端模型重新渲染最新文档列表和状态。
+            await requestJson("/api/documents", {
+                method: "POST",
+                body: formData
+            });
+            window.location.reload();
+        } catch (error) {
+            // 错误消息保留在表单附近，避免用户在聊天区寻找上传失败原因。
+            uploadStatus.textContent = error.message;
+        } finally {
+            submitButton.disabled = false;
+        }
+    });
+
+    chatForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const text = messageInput.value.trim();
+        if (!text) {
+            return;
+        }
+
+        const submitButton = chatForm.querySelector("button");
+        messageInput.value = "";
+        appendMessage("user", text);
+        const assistantBody = appendMessage("assistant", "Thinking...");
+
+        submitButton.disabled = true;
+        messageInput.disabled = true;
+        try {
+            const id = await ensureConversation();
+            // 当前简单 UI 使用非流式接口，保持响应处理和错误展示可预测。
+            const answer = await requestJson(`/api/conversations/${id}/messages`, {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({message: text})
+            });
+            assistantBody.textContent = answer.content || "";
+        } catch (error) {
+            assistantBody.textContent = error.message;
+            assistantBody.closest(".message").classList.add("error");
+        } finally {
+            submitButton.disabled = false;
+            messageInput.disabled = false;
+            messageInput.focus();
+        }
+    });
+</script>
+</body>
+</html>
