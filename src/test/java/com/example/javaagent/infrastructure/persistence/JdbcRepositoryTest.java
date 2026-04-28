@@ -9,6 +9,7 @@ import com.example.javaagent.domain.retrieval.Citation;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -16,6 +17,8 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -51,6 +54,9 @@ class JdbcRepositoryTest {
     @Autowired
     JdbcConversationRepository conversationRepository;
 
+    @Autowired
+    JdbcClient jdbcClient;
+
     @Test
     void createsAndUpdatesDocumentStatus() {
         KnowledgeDocument created = documentRepository.create("handbook.pdf", "application/pdf", 1234L, "files/handbook.pdf");
@@ -61,16 +67,20 @@ class JdbcRepositoryTest {
         assertThat(created.createdAt()).isNotNull();
         assertThat(created.updatedAt()).isNotNull();
 
-        documentRepository.updateStatus(created.id(), DocumentStatus.FAILED, "parse failed");
+        DocumentStatusRow inserted = findDocumentStatus(created.id());
 
-        assertThat(documentRepository.findAll())
-                .filteredOn(document -> document.id().equals(created.id()))
-                .singleElement()
-                .satisfies(document -> {
-                    assertThat(document.status()).isEqualTo(DocumentStatus.FAILED);
-                    assertThat(document.errorMessage()).isEqualTo("parse failed");
-                    assertThat(document.updatedAt()).isAfterOrEqualTo(created.updatedAt());
-                });
+        assertThat(inserted.status()).isEqualTo(DocumentStatus.PENDING);
+        assertThat(inserted.errorMessage()).isNull();
+        assertThat(inserted.createdAt()).isEqualTo(created.createdAt());
+        assertThat(inserted.updatedAt()).isEqualTo(created.updatedAt());
+
+        documentRepository.updateStatus(created.id(), DocumentStatus.READY, null);
+
+        DocumentStatusRow updated = findDocumentStatus(created.id());
+
+        assertThat(updated.status()).isEqualTo(DocumentStatus.READY);
+        assertThat(updated.errorMessage()).isNull();
+        assertThat(updated.updatedAt()).isAfterOrEqualTo(inserted.updatedAt());
     }
 
     @Test
@@ -111,5 +121,29 @@ class JdbcRepositoryTest {
                 .containsExactly(userMessage.id(), assistantMessage.id());
         assertThat(recent.get(0).citations()).containsExactly(citation);
         assertThat(recent.get(0).tokenUsage()).containsAllEntriesOf(tokenUsage);
+    }
+
+    private DocumentStatusRow findDocumentStatus(UUID id) {
+        return jdbcClient.sql("""
+                        SELECT status, error_message, created_at, updated_at
+                        FROM knowledge_document
+                        WHERE id = :id
+                        """)
+                .param("id", id)
+                .query((rs, rowNum) -> new DocumentStatusRow(
+                        DocumentStatus.valueOf(rs.getString("status")),
+                        rs.getString("error_message"),
+                        rs.getObject("created_at", OffsetDateTime.class).toInstant(),
+                        rs.getObject("updated_at", OffsetDateTime.class).toInstant()
+                ))
+                .single();
+    }
+
+    private record DocumentStatusRow(
+            DocumentStatus status,
+            String errorMessage,
+            Instant createdAt,
+            Instant updatedAt
+    ) {
     }
 }

@@ -25,6 +25,7 @@ public class JdbcDocumentRepository {
     }
 
     public KnowledgeDocument create(String filename, String contentType, long fileSize, String storagePath) {
+        // 新上传的文档先进入 PENDING，后续由解析/索引流程推进到 READY 或 FAILED。
         return jdbcClient.sql("""
                         INSERT INTO knowledge_document (filename, content_type, file_size, storage_path, status)
                         VALUES (:filename, :contentType, :fileSize, :storagePath, :status)
@@ -43,6 +44,7 @@ public class JdbcDocumentRepository {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(status, "status");
 
+        // 状态变化代表异步处理进度推进，需要同步刷新 updated_at 供列表排序和排障使用。
         jdbcClient.sql("""
                         UPDATE knowledge_document
                         SET status = :status, error_message = :errorMessage, updated_at = now()
@@ -55,6 +57,7 @@ public class JdbcDocumentRepository {
     }
 
     public List<KnowledgeDocument> findAll() {
+        // 文档列表默认展示最新上传记录，避免调用方重复实现展示层排序。
         return jdbcClient.sql("""
                         SELECT *
                         FROM knowledge_document
@@ -78,6 +81,7 @@ public class JdbcDocumentRepository {
         );
     }
 
+    // PostgreSQL timestamptz 以 OffsetDateTime 读取，再收敛成领域模型统一使用的 Instant。
     private static java.time.Instant instant(ResultSet rs, String column) throws SQLException {
         return rs.getObject(column, OffsetDateTime.class).toInstant();
     }
