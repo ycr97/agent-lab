@@ -9,6 +9,8 @@ import com.example.javaagent.infrastructure.ai.ChatPort;
 import com.example.javaagent.infrastructure.ai.PromptFactory;
 import com.example.javaagent.infrastructure.persistence.JdbcConversationRepository;
 import com.example.javaagent.infrastructure.vector.KnowledgeRetriever;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 
@@ -27,30 +29,41 @@ public class ChatService {
     private final PromptFactory promptFactory;
     private final ChatPort chatPort;
     private final AppProperties properties;
+    private final MeterRegistry meterRegistry;
 
     public ChatService(
             JdbcConversationRepository repository,
             KnowledgeRetriever knowledgeRetriever,
             PromptFactory promptFactory,
             ChatPort chatPort,
-            AppProperties properties
+            AppProperties properties,
+            MeterRegistry meterRegistry
     ) {
         this.repository = repository;
         this.knowledgeRetriever = knowledgeRetriever;
         this.promptFactory = promptFactory;
         this.chatPort = chatPort;
         this.properties = properties;
+        this.meterRegistry = meterRegistry;
     }
 
     public Answer answer(UUID conversationId, String message) {
         validateInput(conversationId, message);
 
-        PromptContext context = preparePrompt(conversationId, message);
-        String content = chatPort.chat(context.prompt());
-        requireNonBlankResponse(content);
+        Timer.Sample sample = Timer.start(meterRegistry);
+        try {
+            // timer 只包裹已通过输入校验后的同步问答链路，便于观察模型与落库整体耗时。
+            PromptContext context = preparePrompt(conversationId, message);
+            String content = chatPort.chat(context.prompt());
+            requireNonBlankResponse(content);
 
-        repository.addMessage(conversationId, MessageRole.ASSISTANT, content, context.citations(), Map.of());
-        return new Answer(content, context.citations());
+            repository.addMessage(conversationId, MessageRole.ASSISTANT, content, context.citations(), Map.of());
+            // assistant 消息落库后才计为成功回答，避免空响应或落库失败污染成功计数。
+            meterRegistry.counter("java_agent.chat.answer.success").increment();
+            return new Answer(content, context.citations());
+        } finally {
+            sample.stop(meterRegistry.timer("java_agent.chat.answer"));
+        }
     }
 
     public Flux<String> streamAnswer(UUID conversationId, String message) {

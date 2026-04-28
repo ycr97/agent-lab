@@ -9,6 +9,8 @@ import com.example.javaagent.infrastructure.ai.EmbeddingPort;
 import com.example.javaagent.infrastructure.file.DocumentParser;
 import com.example.javaagent.infrastructure.file.LocalFileStorage;
 import com.example.javaagent.infrastructure.persistence.JdbcDocumentRepository;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -24,27 +26,33 @@ public class DocumentIngestionService {
     private final DocumentParser documentParser;
     private final EmbeddingPort embeddingPort;
     private final AppProperties properties;
+    private final MeterRegistry meterRegistry;
 
     public DocumentIngestionService(JdbcDocumentRepository repository, LocalFileStorage localFileStorage,
                                     DocumentParser documentParser, EmbeddingPort embeddingPort,
-                                    AppProperties properties) {
+                                    AppProperties properties, MeterRegistry meterRegistry) {
         this.repository = repository;
         this.localFileStorage = localFileStorage;
         this.documentParser = documentParser;
         this.embeddingPort = embeddingPort;
         this.properties = properties;
+        this.meterRegistry = meterRegistry;
     }
 
     public KnowledgeDocument ingest(MultipartFile multipartFile) {
-        StoredFile storedFile = store(multipartFile);
-        KnowledgeDocument document = repository.create(
-                storedFile.originalFilename(),
-                storedFile.contentType(),
-                storedFile.size(),
-                storedFile.path().toString()
-        );
+        KnowledgeDocument document = null;
+        Timer.Sample sample = Timer.start(meterRegistry);
 
         try {
+            // 用一个 timer 覆盖文档从存储、建档到索引完成的核心入库路径，失败也会记录耗时。
+            StoredFile storedFile = store(multipartFile);
+            document = repository.create(
+                    storedFile.originalFilename(),
+                    storedFile.contentType(),
+                    storedFile.size(),
+                    storedFile.path().toString()
+            );
+
             // 状态先从 PENDING 推进到 INDEXING，便于列表接口反映当前索引进度。
             repository.updateStatus(document.id(), DocumentStatus.INDEXING, null);
 
@@ -75,11 +83,19 @@ public class DocumentIngestionService {
             }
 
             repository.updateStatus(document.id(), DocumentStatus.READY, null);
+            // 只在 READY 已写入后计为一次真正成功的 ingest。
+            meterRegistry.counter("java_agent.document.ingest.success").increment();
             return readyDocument(document);
         } catch (RuntimeException ex) {
-            // 文档记录已创建后，失败状态只做 best-effort，保留原始业务失败作为主异常。
-            markFailed(document, ex);
+            // 失败计数覆盖 store/create 失败；只有建档成功后才有 document 可标记 FAILED。
+            meterRegistry.counter("java_agent.document.ingest.failure").increment();
+            if (document != null) {
+                // 文档记录已创建后，失败状态只做 best-effort，保留原始业务失败作为主异常。
+                markFailed(document, ex);
+            }
             throw ex;
+        } finally {
+            sample.stop(meterRegistry.timer("java_agent.document.ingest"));
         }
     }
 

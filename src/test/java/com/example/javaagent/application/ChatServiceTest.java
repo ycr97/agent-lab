@@ -9,6 +9,7 @@ import com.example.javaagent.infrastructure.ai.ChatPort;
 import com.example.javaagent.infrastructure.ai.PromptFactory;
 import com.example.javaagent.infrastructure.persistence.JdbcConversationRepository;
 import com.example.javaagent.infrastructure.vector.KnowledgeRetriever;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -55,6 +56,7 @@ class ChatServiceTest {
     private UUID conversationId;
     private ConversationMessage oldHistory;
     private RetrievalResult retrievalResult;
+    private SimpleMeterRegistry meterRegistry;
 
     @BeforeEach
     void setUp() {
@@ -62,7 +64,8 @@ class ChatServiceTest {
                 new AppProperties.Storage("/tmp/java-agent-test"),
                 new AppProperties.Rag(200, 0, 3, 2, 1024)
         );
-        chatService = new ChatService(repository, knowledgeRetriever, promptFactory, chatPort, properties);
+        meterRegistry = new SimpleMeterRegistry();
+        chatService = new ChatService(repository, knowledgeRetriever, promptFactory, chatPort, properties, meterRegistry);
         conversationId = UUID.randomUUID();
         oldHistory = message(MessageRole.ASSISTANT, "上一轮回答");
         retrievalResult = new RetrievalResult(
@@ -88,6 +91,8 @@ class ChatServiceTest {
         Citation citation = answer.citations().getFirst();
         assertThat(citation.filename()).isEqualTo("知识库.md");
         assertThat(citation.snippet()).hasSize(180);
+        assertThat(meterRegistry.timer("java_agent.chat.answer").count()).isEqualTo(1);
+        assertThat(meterRegistry.counter("java_agent.chat.answer.success").count()).isEqualTo(1.0);
 
         ArgumentCaptor<List<ConversationMessage>> historyCaptor = ArgumentCaptor.forClass(List.class);
         verify(promptFactory).buildAnswerPrompt(historyCaptor.capture(), eq(List.of(retrievalResult)), eq("本轮问题"));

@@ -9,6 +9,7 @@ import com.example.javaagent.infrastructure.ai.EmbeddingPort;
 import com.example.javaagent.infrastructure.file.DocumentParser;
 import com.example.javaagent.infrastructure.file.LocalFileStorage;
 import com.example.javaagent.infrastructure.persistence.JdbcDocumentRepository;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -56,6 +57,7 @@ class DocumentIngestionServiceTest {
     private MockMultipartFile multipartFile;
     private StoredFile storedFile;
     private KnowledgeDocument document;
+    private SimpleMeterRegistry meterRegistry;
 
     @BeforeEach
     void setUp() {
@@ -63,7 +65,15 @@ class DocumentIngestionServiceTest {
                 new AppProperties.Storage("/tmp/java-agent-test"),
                 new AppProperties.Rag(2, 0, 3, 0, 1024)
         );
-        service = new DocumentIngestionService(repository, localFileStorage, documentParser, embeddingPort, properties);
+        meterRegistry = new SimpleMeterRegistry();
+        service = new DocumentIngestionService(
+                repository,
+                localFileStorage,
+                documentParser,
+                embeddingPort,
+                properties,
+                meterRegistry
+        );
         multipartFile = new MockMultipartFile("file", "notes.txt", "text/plain", "ignored".getBytes());
         storedFile = new StoredFile("notes.txt", "text/plain", 42L, Path.of("/tmp/java-agent-test/notes.txt"));
         document = new KnowledgeDocument(
@@ -96,6 +106,8 @@ class DocumentIngestionServiceTest {
         assertThat(result.storagePath()).isEqualTo(document.storagePath());
         assertThat(result.status()).isEqualTo(DocumentStatus.READY);
         assertThat(result.errorMessage()).isNull();
+        assertThat(meterRegistry.timer("java_agent.document.ingest").count()).isEqualTo(1);
+        assertThat(meterRegistry.counter("java_agent.document.ingest.success").count()).isEqualTo(1.0);
         var ordered = inOrder(repository, documentParser, embeddingPort);
         ordered.verify(repository).create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt");
         ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
@@ -127,6 +139,8 @@ class DocumentIngestionServiceTest {
         assertThatThrownBy(() -> service.ingest(multipartFile))
                 .isSameAs(parseFailure);
 
+        assertThat(meterRegistry.timer("java_agent.document.ingest").count()).isEqualTo(1);
+        assertThat(meterRegistry.counter("java_agent.document.ingest.failure").count()).isEqualTo(1.0);
         var ordered = inOrder(repository, documentParser);
         ordered.verify(repository).create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt");
         ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
