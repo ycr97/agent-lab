@@ -116,6 +116,13 @@
                     conversationStatus.textContent = conversation.title || "Conversation ready";
                     return conversationId;
                 })
+                .catch((error) => {
+                    // 创建失败时恢复顶部状态；promise 会在 finally 清空，下一次发送可重新创建。
+                    if (!conversationId) {
+                        conversationStatus.textContent = "Conversation failed";
+                    }
+                    throw error;
+                })
                 .finally(() => {
                     creatingConversation = null;
                 });
