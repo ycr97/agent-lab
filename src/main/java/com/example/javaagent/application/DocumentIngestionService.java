@@ -1,0 +1,96 @@
+package com.example.javaagent.application;
+
+import com.example.javaagent.config.AppProperties;
+import com.example.javaagent.domain.document.DocumentStatus;
+import com.example.javaagent.domain.document.KnowledgeDocument;
+import com.example.javaagent.domain.document.ParsedDocument;
+import com.example.javaagent.domain.document.StoredFile;
+import com.example.javaagent.infrastructure.ai.EmbeddingPort;
+import com.example.javaagent.infrastructure.file.DocumentParser;
+import com.example.javaagent.infrastructure.file.LocalFileStorage;
+import com.example.javaagent.infrastructure.persistence.JdbcDocumentRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.util.List;
+import java.util.Map;
+
+@Service
+public class DocumentIngestionService {
+
+    private final JdbcDocumentRepository repository;
+    private final LocalFileStorage localFileStorage;
+    private final DocumentParser documentParser;
+    private final EmbeddingPort embeddingPort;
+    private final AppProperties properties;
+
+    public DocumentIngestionService(JdbcDocumentRepository repository, LocalFileStorage localFileStorage,
+                                    DocumentParser documentParser, EmbeddingPort embeddingPort,
+                                    AppProperties properties) {
+        this.repository = repository;
+        this.localFileStorage = localFileStorage;
+        this.documentParser = documentParser;
+        this.embeddingPort = embeddingPort;
+        this.properties = properties;
+    }
+
+    public KnowledgeDocument ingest(MultipartFile multipartFile) {
+        StoredFile storedFile = store(multipartFile);
+        KnowledgeDocument document = repository.create(
+                storedFile.originalFilename(),
+                storedFile.contentType(),
+                storedFile.size(),
+                storedFile.path().toString()
+        );
+
+        try {
+            // 状态先从 PENDING 推进到 INDEXING，便于列表接口反映当前索引进度。
+            repository.updateStatus(document.id(), DocumentStatus.INDEXING, null);
+
+            ParsedDocument parsedDocument = documentParser.parse(storedFile);
+            ChunkSplitter splitter = new ChunkSplitter(properties.rag().chunkSize(), properties.rag().chunkOverlap());
+            List<String> chunks = splitter.split(parsedDocument.text());
+            List<float[]> embeddings = embeddingPort.embedAll(chunks);
+
+            // embedding 与 chunk 必须一一对应，否则会导致向量检索命中错误内容。
+            if (embeddings.size() != chunks.size()) {
+                throw new IllegalStateException("Embedding count does not match chunk count");
+            }
+
+            for (int index = 0; index < chunks.size(); index++) {
+                String content = chunks.get(index);
+                repository.insertChunk(
+                        document.id(),
+                        index,
+                        content,
+                        tokenCount(content),
+                        Map.of("filename", document.filename(), "chunkIndex", index),
+                        embeddings.get(index)
+                );
+            }
+
+            repository.updateStatus(document.id(), DocumentStatus.READY, null);
+            return document;
+        } catch (RuntimeException ex) {
+            // 文档记录已创建后，任何解析/切块/向量化/入库失败都兜底标记 FAILED 再向上抛出。
+            repository.updateStatus(document.id(), DocumentStatus.FAILED, ex.getMessage());
+            throw ex;
+        }
+    }
+
+    private StoredFile store(MultipartFile multipartFile) {
+        try {
+            return localFileStorage.store(multipartFile);
+        } catch (IOException ex) {
+            throw new IllegalStateException("Failed to store uploaded file", ex);
+        }
+    }
+
+    private static int tokenCount(String content) {
+        if (content == null || content.isBlank()) {
+            return 0;
+        }
+        return content.trim().split("\\s+").length;
+    }
+}
