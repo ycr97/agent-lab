@@ -79,9 +79,9 @@ public class ChatController {
 
     private static void completeWithStreamError(SseEmitter emitter, Throwable error) {
         try {
-            // 上游模型或检索失败时发送标准 error 事件，让前端能显示明确失败态。
+            // 先把错误事件推给前端，再用上游异常结束响应，保留服务端错误语义。
             emitter.send(SseEmitter.event().name("error").data(error.getMessage()));
-            emitter.complete();
+            emitter.completeWithError(error);
         } catch (IOException exception) {
             // 如果错误事件本身发送失败，保留发送异常作为响应结束原因。
             emitter.completeWithError(exception);
