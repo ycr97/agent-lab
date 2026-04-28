@@ -37,6 +37,6 @@ public class ChunkSplitter {
             }
             start = end - chunkOverlap;
         }
-        return chunks;
+        return List.copyOf(chunks);
     }
 }
