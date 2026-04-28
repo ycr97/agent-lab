@@ -28,6 +28,7 @@ public class TikaDocumentParser implements DocumentParser {
         try (InputStream inputStream = Files.newInputStream(file.path())) {
             return new ParsedDocument(tika.parseToString(inputStream));
         } catch (IOException | TikaException e) {
+            // 对外统一暴露解析失败语义，同时保留原始异常便于排查。
             throw new IllegalStateException("Failed to parse document: " + file.path(), e);
         }
     }

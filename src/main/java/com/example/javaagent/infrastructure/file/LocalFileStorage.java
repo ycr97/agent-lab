@@ -31,17 +31,20 @@ public class LocalFileStorage {
 
     public StoredFile store(MultipartFile file) throws IOException {
         String contentType = normalizeContentType(file.getContentType());
+        // 仅允许当前解析链路已支持的文件类型，避免存入后续无法处理的内容。
         if (!ALLOWED_CONTENT_TYPES.contains(contentType)) {
             throw new IllegalArgumentException("Unsupported content type: " + file.getContentType());
         }
 
         String originalFilename = originalFilename(file);
+        // UUID 防止同名覆盖；清洗文件名并再次校验目标路径，阻断路径穿越。
         String storedFilename = UUID.randomUUID() + "-" + sanitizeFilename(originalFilename);
         Path target = storageRoot.resolve(storedFilename).normalize();
         if (!target.startsWith(storageRoot)) {
             throw new IllegalArgumentException("Invalid filename: " + originalFilename);
         }
 
+        // 写入边界集中在本地存储根目录：先确保目录存在，再复制上传流。
         Files.createDirectories(storageRoot);
         try (InputStream inputStream = file.getInputStream()) {
             Files.copy(inputStream, target, StandardCopyOption.REPLACE_EXISTING);
