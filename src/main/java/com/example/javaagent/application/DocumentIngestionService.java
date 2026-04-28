@@ -51,6 +51,10 @@ public class DocumentIngestionService {
             ParsedDocument parsedDocument = documentParser.parse(storedFile);
             ChunkSplitter splitter = new ChunkSplitter(properties.rag().chunkSize(), properties.rag().chunkOverlap());
             List<String> chunks = splitter.split(parsedDocument.text());
+            if (chunks.isEmpty()) {
+                throw new IllegalStateException("No extractable text");
+            }
+
             List<float[]> embeddings = embeddingPort.embedAll(chunks);
 
             // embedding 与 chunk 必须一一对应，否则会导致向量检索命中错误内容。
@@ -71,10 +75,10 @@ public class DocumentIngestionService {
             }
 
             repository.updateStatus(document.id(), DocumentStatus.READY, null);
-            return document;
+            return readyDocument(document);
         } catch (RuntimeException ex) {
-            // 文档记录已创建后，任何解析/切块/向量化/入库失败都兜底标记 FAILED 再向上抛出。
-            repository.updateStatus(document.id(), DocumentStatus.FAILED, ex.getMessage());
+            // 文档记录已创建后，失败状态只做 best-effort，保留原始业务失败作为主异常。
+            markFailed(document, ex);
             throw ex;
         }
     }
@@ -92,5 +96,27 @@ public class DocumentIngestionService {
             return 0;
         }
         return content.trim().split("\\s+").length;
+    }
+
+    private static KnowledgeDocument readyDocument(KnowledgeDocument document) {
+        return new KnowledgeDocument(
+                document.id(),
+                document.filename(),
+                document.contentType(),
+                document.fileSize(),
+                document.storagePath(),
+                DocumentStatus.READY,
+                null,
+                document.createdAt(),
+                document.updatedAt()
+        );
+    }
+
+    private void markFailed(KnowledgeDocument document, RuntimeException originalFailure) {
+        try {
+            repository.updateStatus(document.id(), DocumentStatus.FAILED, originalFailure.getMessage());
+        } catch (RuntimeException statusUpdateFailure) {
+            originalFailure.addSuppressed(statusUpdateFailure);
+        }
     }
 }

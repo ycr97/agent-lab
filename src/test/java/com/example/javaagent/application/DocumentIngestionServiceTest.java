@@ -30,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -88,7 +89,13 @@ class DocumentIngestionServiceTest {
 
         KnowledgeDocument result = service.ingest(multipartFile);
 
-        assertThat(result).isEqualTo(document);
+        assertThat(result.id()).isEqualTo(document.id());
+        assertThat(result.filename()).isEqualTo(document.filename());
+        assertThat(result.contentType()).isEqualTo(document.contentType());
+        assertThat(result.fileSize()).isEqualTo(document.fileSize());
+        assertThat(result.storagePath()).isEqualTo(document.storagePath());
+        assertThat(result.status()).isEqualTo(DocumentStatus.READY);
+        assertThat(result.errorMessage()).isNull();
         var ordered = inOrder(repository, documentParser, embeddingPort);
         ordered.verify(repository).create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt");
         ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
@@ -125,6 +132,72 @@ class DocumentIngestionServiceTest {
         ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
         ordered.verify(documentParser).parse(storedFile);
         ordered.verify(repository).updateStatus(document.id(), DocumentStatus.FAILED, "parse failed");
+        verify(repository, never()).insertChunk(any(), any(Integer.class), any(), any(Integer.class), any(), any());
+    }
+
+    @Test
+    void keepsOriginalFailureWhenMarkingFailedAlsoFails() throws Exception {
+        IllegalStateException parseFailure = new IllegalStateException("parse failed");
+        IllegalStateException statusFailure = new IllegalStateException("status failed");
+        when(localFileStorage.store(multipartFile)).thenReturn(storedFile);
+        when(repository.create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt")).thenReturn(document);
+        when(documentParser.parse(storedFile)).thenThrow(parseFailure);
+        doAnswer(invocation -> {
+            if (invocation.getArgument(1) == DocumentStatus.FAILED) {
+                throw statusFailure;
+            }
+            return null;
+        }).when(repository).updateStatus(eq(document.id()), any(DocumentStatus.class), any());
+
+        assertThatThrownBy(() -> service.ingest(multipartFile))
+                .isSameAs(parseFailure)
+                .satisfies(ex -> assertThat(ex.getSuppressed()).containsExactly(statusFailure));
+
+        var ordered = inOrder(repository, documentParser);
+        ordered.verify(repository).create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt");
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
+        ordered.verify(documentParser).parse(storedFile);
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.FAILED, "parse failed");
+    }
+
+    @Test
+    void marksFailedWhenParsedTextHasNoChunks() throws Exception {
+        when(localFileStorage.store(multipartFile)).thenReturn(storedFile);
+        when(repository.create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt")).thenReturn(document);
+        when(documentParser.parse(storedFile)).thenReturn(new ParsedDocument("   \n\t  "));
+
+        assertThatThrownBy(() -> service.ingest(multipartFile))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("No extractable text");
+
+        var ordered = inOrder(repository, documentParser);
+        ordered.verify(repository).create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt");
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
+        ordered.verify(documentParser).parse(storedFile);
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.FAILED, "No extractable text");
+        verify(embeddingPort, never()).embedAll(any());
+        verify(repository, never()).insertChunk(any(), any(Integer.class), any(), any(Integer.class), any(), any());
+    }
+
+    @Test
+    void marksFailedWhenEmbeddingCountDoesNotMatchChunks() throws Exception {
+        when(localFileStorage.store(multipartFile)).thenReturn(storedFile);
+        when(repository.create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt")).thenReturn(document);
+        when(documentParser.parse(storedFile)).thenReturn(new ParsedDocument("alpha beta gamma delta epsilon"));
+        when(embeddingPort.embedAll(List.of("alpha beta", "gamma delta", "epsilon")))
+                .thenReturn(List.of(new float[]{1.0f}, new float[]{2.0f}));
+
+        assertThatThrownBy(() -> service.ingest(multipartFile))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Embedding count does not match chunk count");
+
+        var ordered = inOrder(repository, documentParser, embeddingPort);
+        ordered.verify(repository).create("notes.txt", "text/plain", 42L, "/tmp/java-agent-test/notes.txt");
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
+        ordered.verify(documentParser).parse(storedFile);
+        ordered.verify(embeddingPort).embedAll(List.of("alpha beta", "gamma delta", "epsilon"));
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.FAILED,
+                "Embedding count does not match chunk count");
         verify(repository, never()).insertChunk(any(), any(Integer.class), any(), any(Integer.class), any(), any());
     }
 }
