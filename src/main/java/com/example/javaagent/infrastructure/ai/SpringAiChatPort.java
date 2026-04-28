@@ -27,9 +27,9 @@ public class SpringAiChatPort implements ChatPort {
     @Override
     public Flux<String> stream(String prompt) {
         requireText(prompt, "prompt");
-        // 流式模型可能发出心跳或仅包含空白的增量；端口只向上游暴露可拼接的文本片段。
+        // 空格和换行是模型输出的一部分，只剔除异常的 null chunk，避免破坏文本拼接边界。
         return streamingChatModel.stream(prompt)
-                .filter(chunk -> chunk != null && !chunk.isBlank());
+                .filter(Objects::nonNull);
     }
 
     private static void requireText(String value, String name) {

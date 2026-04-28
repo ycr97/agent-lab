@@ -47,6 +47,9 @@ public class ChatService {
 
         PromptContext context = preparePrompt(conversationId, message);
         String content = chatPort.chat(context.prompt());
+        if (content == null || content.isBlank()) {
+            throw new IllegalStateException("Chat model returned empty response");
+        }
 
         repository.addMessage(conversationId, MessageRole.ASSISTANT, content, context.citations(), Map.of());
         return new Answer(content, context.citations());
@@ -55,26 +58,29 @@ public class ChatService {
     public Flux<String> streamAnswer(UUID conversationId, String message) {
         validateInput(conversationId, message);
 
-        PromptContext context = preparePrompt(conversationId, message);
-        StringBuilder answer = new StringBuilder();
+        // 每次订阅独立创建 prompt 上下文和缓冲区，避免重复订阅共享 StringBuilder 导致内容累计。
+        return Flux.defer(() -> {
+            PromptContext context = preparePrompt(conversationId, message);
+            StringBuilder answer = new StringBuilder();
 
-        // 只有上游正常完成后才落助手消息，避免错误中断时保存半截回答。
-        return chatPort.stream(context.prompt())
-                .doOnNext(answer::append)
-                .doOnComplete(() -> repository.addMessage(
-                        conversationId,
-                        MessageRole.ASSISTANT,
-                        answer.toString(),
-                        context.citations(),
-                        Map.of()
-                ));
+            // 只有上游正常完成后才落助手消息，error/cancel 都不会保存半截回答。
+            return chatPort.stream(context.prompt())
+                    .doOnNext(answer::append)
+                    .doOnComplete(() -> repository.addMessage(
+                            conversationId,
+                            MessageRole.ASSISTANT,
+                            answer.toString(),
+                            context.citations(),
+                            Map.of()
+                    ));
+        });
     }
 
     private PromptContext preparePrompt(UUID conversationId, String message) {
-        // 用户消息先落库，让后续历史窗口包含本轮问题并保持可审计的输入轨迹。
+        List<ConversationMessage> history = loadHistory(conversationId);
+        // 先读取上一轮历史，再在调用模型前落库本轮用户消息，避免问题在 history 与 user question 中重复。
         repository.addMessage(conversationId, MessageRole.USER, message, List.of(), Map.of());
 
-        List<ConversationMessage> history = loadHistory(conversationId);
         List<RetrievalResult> retrievalResults = knowledgeRetriever.retrieve(message, properties.rag().topK());
         List<Citation> citations = toCitations(retrievalResults);
         String prompt = promptFactory.buildAnswerPrompt(history, retrievalResults, message);
