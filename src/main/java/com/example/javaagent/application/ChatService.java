@@ -47,9 +47,7 @@ public class ChatService {
 
         PromptContext context = preparePrompt(conversationId, message);
         String content = chatPort.chat(context.prompt());
-        if (content == null || content.isBlank()) {
-            throw new IllegalStateException("Chat model returned empty response");
-        }
+        requireNonBlankResponse(content);
 
         repository.addMessage(conversationId, MessageRole.ASSISTANT, content, context.citations(), Map.of());
         return new Answer(content, context.citations());
@@ -66,13 +64,18 @@ public class ChatService {
             // 只有上游正常完成后才落助手消息，error/cancel 都不会保存半截回答。
             return chatPort.stream(context.prompt())
                     .doOnNext(answer::append)
-                    .doOnComplete(() -> repository.addMessage(
-                            conversationId,
-                            MessageRole.ASSISTANT,
-                            answer.toString(),
-                            context.citations(),
-                            Map.of()
-                    ));
+                    .doOnComplete(() -> {
+                        String content = answer.toString();
+                        // 流正常结束也可能只有空白 chunk，落库前保持与非流式响应相同的空回答保护。
+                        requireNonBlankResponse(content);
+                        repository.addMessage(
+                                conversationId,
+                                MessageRole.ASSISTANT,
+                                content,
+                                context.citations(),
+                                Map.of()
+                        );
+                    });
         });
     }
 
@@ -128,6 +131,12 @@ public class ChatService {
         Objects.requireNonNull(value, name);
         if (value.isBlank()) {
             throw new IllegalArgumentException(name + " must not be blank");
+        }
+    }
+
+    private static void requireNonBlankResponse(String content) {
+        if (content == null || content.isBlank()) {
+            throw new IllegalStateException("Chat model returned empty response");
         }
     }
 

@@ -147,6 +147,20 @@ class ChatServiceTest {
     }
 
     @Test
+    void streamAnswerRejectsBlankCompletedResponseWithoutPersistingAssistant() {
+        when(repository.findRecentMessages(conversationId, 2)).thenReturn(List.of(oldHistory));
+        when(knowledgeRetriever.retrieve("本轮问题", 3)).thenReturn(List.of(retrievalResult));
+        when(promptFactory.buildAnswerPrompt(anyList(), anyList(), eq("本轮问题"))).thenReturn("prompt");
+        when(chatPort.stream("prompt")).thenReturn(Flux.just(" ", "\n"));
+
+        assertThatThrownBy(() -> chatService.streamAnswer(conversationId, "本轮问题").collectList().block())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Chat model returned empty response");
+
+        verify(repository, never()).addMessage(eq(conversationId), eq(MessageRole.ASSISTANT), any(), any(), any());
+    }
+
+    @Test
     void streamAnswerKeepsIndependentStateForEachSubscription() {
         when(repository.findRecentMessages(conversationId, 2)).thenReturn(List.of(oldHistory));
         when(knowledgeRetriever.retrieve("本轮问题", 3)).thenReturn(List.of(retrievalResult));
