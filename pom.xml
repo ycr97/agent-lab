@@ -11,11 +11,11 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.example</groupId>
-    <artifactId>java-agent</artifactId>
+    <groupId>com.yy</groupId>
+    <artifactId>agent-lab</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name>java-agent</name>
-    <description>Spring AI Alibaba personal knowledge-base Agent</description>
+    <name>agent-lab</name>
+    <description>AgentLab AI Agent learning project with Spring AI Alibaba</description>
 
     <properties>
         <java.version>21</java.version>

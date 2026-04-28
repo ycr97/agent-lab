@@ -1,20 +1,20 @@
 services:
   postgres:
     image: pgvector/pgvector:pg16
-    container_name: java-agent-postgres
+    container_name: agent-lab-postgres
     ports:
       - "5432:5432"
     environment:
-      POSTGRES_DB: java_agent
-      POSTGRES_USER: java_agent
-      POSTGRES_PASSWORD: java_agent
+      POSTGRES_DB: agent_lab
+      POSTGRES_USER: agent_lab
+      POSTGRES_PASSWORD: agent_lab
     volumes:
-      - java-agent-postgres:/var/lib/postgresql/data
+      - agent-lab-postgres:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U java_agent -d java_agent"]
+      test: ["CMD-SHELL", "pg_isready -U agent_lab -d agent_lab"]
       interval: 5s
       timeout: 3s
       retries: 20
 
 volumes:
-  java-agent-postgres:
+  agent-lab-postgres:

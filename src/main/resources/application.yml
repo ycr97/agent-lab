@@ -3,11 +3,11 @@ server:
 
 spring:
   application:
-    name: java-agent
+    name: agent-lab
   datasource:
-    url: jdbc:postgresql://localhost:5432/java_agent
-    username: java_agent
-    password: java_agent
+    url: jdbc:postgresql://localhost:5432/agent_lab
+    username: agent_lab
+    password: agent_lab
   flyway:
     enabled: true
   servlet:
