@@ -7,7 +7,7 @@ CREATE TABLE knowledge_document (
     content_type TEXT NOT NULL,
     file_size BIGINT NOT NULL CHECK (file_size >= 0),
     storage_path TEXT NOT NULL,
-    status TEXT NOT NULL CHECK (status IN ('UPLOADED', 'PROCESSING', 'READY', 'FAILED')),
+    status TEXT NOT NULL CHECK (status IN ('PENDING', 'INDEXING', 'READY', 'FAILED')),
     error_message TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
