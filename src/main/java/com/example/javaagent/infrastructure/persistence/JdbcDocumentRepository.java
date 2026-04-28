@@ -2,6 +2,9 @@ package com.example.javaagent.infrastructure.persistence;
 
 import com.example.javaagent.domain.document.DocumentStatus;
 import com.example.javaagent.domain.document.KnowledgeDocument;
+import com.example.javaagent.infrastructure.vector.VectorSql;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -10,6 +13,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -19,9 +23,11 @@ public class JdbcDocumentRepository {
     private static final RowMapper<KnowledgeDocument> DOCUMENT_ROW_MAPPER = JdbcDocumentRepository::mapDocument;
 
     private final JdbcClient jdbcClient;
+    private final ObjectMapper objectMapper;
 
-    public JdbcDocumentRepository(JdbcClient jdbcClient) {
+    public JdbcDocumentRepository(JdbcClient jdbcClient, ObjectMapper objectMapper) {
         this.jdbcClient = jdbcClient;
+        this.objectMapper = objectMapper;
     }
 
     public KnowledgeDocument create(String filename, String contentType, long fileSize, String storagePath) {
@@ -64,6 +70,37 @@ public class JdbcDocumentRepository {
                 .update();
     }
 
+    public void insertChunk(UUID documentId, int chunkIndex, String content, int tokenCount,
+                            Map<String, Object> metadata, float[] embedding) {
+        // 写入前做领域侧校验，避免无效 chunk 进入 JSON/vector 序列化或数据库约束阶段。
+        Objects.requireNonNull(documentId, "documentId");
+        if (chunkIndex < 0) {
+            throw new IllegalArgumentException("chunkIndex must be greater than or equal to 0");
+        }
+        requireText(content, "content");
+        if (tokenCount < 0) {
+            throw new IllegalArgumentException("tokenCount must be greater than or equal to 0");
+        }
+        requireEmbedding(embedding);
+
+        String metadataJson = toJson(metadata == null ? Map.of() : metadata);
+        String embeddingLiteral = VectorSql.toPgVectorLiteral(embedding);
+
+        // 使用 CAST 避免 Spring named parameter 将 ::jsonb/::vector 误解析成参数名。
+        jdbcClient.sql("""
+                        INSERT INTO document_chunk (document_id, chunk_index, content, token_count, metadata_json, embedding)
+                        VALUES (:documentId, :chunkIndex, :content, :tokenCount,
+                                CAST(:metadata AS jsonb), CAST(:embedding AS vector))
+                        """)
+                .param("documentId", documentId)
+                .param("chunkIndex", chunkIndex)
+                .param("content", content)
+                .param("tokenCount", tokenCount)
+                .param("metadata", metadataJson)
+                .param("embedding", embeddingLiteral)
+                .update();
+    }
+
     public List<KnowledgeDocument> findAll() {
         // 文档列表默认展示最新上传记录，避免调用方重复实现展示层排序。
         return jdbcClient.sql("""
@@ -100,5 +137,20 @@ public class JdbcDocumentRepository {
             throw new IllegalArgumentException(name + " must not be blank");
         }
         return value;
+    }
+
+    private static void requireEmbedding(float[] embedding) {
+        Objects.requireNonNull(embedding, "embedding");
+        if (embedding.length == 0) {
+            throw new IllegalArgumentException("embedding must not be empty");
+        }
+    }
+
+    private String toJson(Map<String, Object> metadata) {
+        try {
+            return objectMapper.writeValueAsString(metadata);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Failed to serialize chunk metadata", ex);
+        }
     }
 }
