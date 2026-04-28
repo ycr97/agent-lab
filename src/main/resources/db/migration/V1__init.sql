@@ -40,6 +40,7 @@ CREATE TABLE conversation (
 
 CREATE TABLE conversation_message (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    sequence BIGSERIAL NOT NULL,
     conversation_id UUID NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
     role TEXT NOT NULL CHECK (role IN ('USER', 'ASSISTANT', 'SYSTEM')),
     content TEXT NOT NULL,
@@ -48,5 +49,5 @@ CREATE TABLE conversation_message (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE INDEX conversation_message_conversation_id_created_at_idx
-    ON conversation_message (conversation_id, created_at);
+CREATE INDEX conversation_message_conversation_id_sequence_idx
+    ON conversation_message (conversation_id, sequence);

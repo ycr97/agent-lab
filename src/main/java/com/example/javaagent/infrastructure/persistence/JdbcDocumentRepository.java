@@ -25,6 +25,14 @@ public class JdbcDocumentRepository {
     }
 
     public KnowledgeDocument create(String filename, String contentType, long fileSize, String storagePath) {
+        // 入库前拦截无效文档元数据，避免依赖数据库或领域映射事后失败。
+        requireText(filename, "filename");
+        requireText(contentType, "contentType");
+        requireText(storagePath, "storagePath");
+        if (fileSize < 0) {
+            throw new IllegalArgumentException("fileSize must be greater than or equal to 0");
+        }
+
         // 新上传的文档先进入 PENDING，后续由解析/索引流程推进到 READY 或 FAILED。
         return jdbcClient.sql("""
                         INSERT INTO knowledge_document (filename, content_type, file_size, storage_path, status)
@@ -84,5 +92,13 @@ public class JdbcDocumentRepository {
     // PostgreSQL timestamptz 以 OffsetDateTime 读取，再收敛成领域模型统一使用的 Instant。
     private static java.time.Instant instant(ResultSet rs, String column) throws SQLException {
         return rs.getObject(column, OffsetDateTime.class).toInstant();
+    }
+
+    private static String requireText(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+        return value;
     }
 }

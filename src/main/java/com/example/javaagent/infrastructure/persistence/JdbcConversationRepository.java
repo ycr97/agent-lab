@@ -37,6 +37,9 @@ public class JdbcConversationRepository {
     }
 
     public Conversation create(String title) {
+        // 入库前拦截无效会话标题，避免写入后再由领域映射暴露脏数据。
+        requireText(title, "title");
+
         return jdbcClient.sql("""
                         INSERT INTO conversation (title)
                         VALUES (:title)
@@ -93,7 +96,7 @@ public class JdbcConversationRepository {
                         SELECT *
                         FROM conversation_message
                         WHERE conversation_id = :conversationId
-                        ORDER BY created_at DESC
+                        ORDER BY sequence DESC
                         LIMIT :limit
                         """)
                 .param("conversationId", conversationId)
@@ -101,7 +104,7 @@ public class JdbcConversationRepository {
                 .query(this::mapMessage)
                 .list();
 
-        // 先取最新 N 条，再反转为对话消费需要的时间正序。
+        // 使用数据库单调序列稳定选出最新 N 条，再反转为对话消费需要的时间正序。
         List<ConversationMessage> chronological = new ArrayList<>(messages);
         Collections.reverse(chronological);
         return List.copyOf(chronological);
@@ -147,5 +150,13 @@ public class JdbcConversationRepository {
 
     private static java.time.Instant instant(ResultSet rs, String column) throws SQLException {
         return rs.getObject(column, OffsetDateTime.class).toInstant();
+    }
+
+    private static String requireText(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+        return value;
     }
 }

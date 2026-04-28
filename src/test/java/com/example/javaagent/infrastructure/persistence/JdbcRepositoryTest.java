@@ -84,7 +84,7 @@ class JdbcRepositoryTest {
     }
 
     @Test
-    void storesConversationMessagesWithJsonbAndReturnsRecentMessagesChronologically() throws InterruptedException {
+    void storesConversationMessagesWithJsonbAndReturnsRecentMessagesChronologically() {
         Conversation conversation = conversationRepository.create("Task 6 chat");
         Citation citation = new Citation(UUID.randomUUID(), "handbook.pdf", UUID.randomUUID(), "important snippet", 0.92);
         Map<String, Object> tokenUsage = Map.of(
@@ -94,7 +94,6 @@ class JdbcRepositoryTest {
         );
 
         conversationRepository.addMessage(conversation.id(), MessageRole.SYSTEM, "system prompt", List.of(), Map.of());
-        Thread.sleep(5);
         ConversationMessage userMessage = conversationRepository.addMessage(
                 conversation.id(),
                 MessageRole.USER,
@@ -102,7 +101,6 @@ class JdbcRepositoryTest {
                 List.of(citation),
                 tokenUsage
         );
-        Thread.sleep(5);
         ConversationMessage assistantMessage = conversationRepository.addMessage(
                 conversation.id(),
                 MessageRole.ASSISTANT,
