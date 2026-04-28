@@ -1,0 +1,140 @@
+package com.example.javaagent.application;
+
+import com.example.javaagent.config.AppProperties;
+import com.example.javaagent.domain.conversation.ConversationMessage;
+import com.example.javaagent.domain.conversation.MessageRole;
+import com.example.javaagent.domain.retrieval.Citation;
+import com.example.javaagent.domain.retrieval.RetrievalResult;
+import com.example.javaagent.infrastructure.ai.ChatPort;
+import com.example.javaagent.infrastructure.ai.PromptFactory;
+import com.example.javaagent.infrastructure.persistence.JdbcConversationRepository;
+import com.example.javaagent.infrastructure.vector.KnowledgeRetriever;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Flux;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+@Service
+public class ChatService {
+
+    private static final int MAX_SNIPPET_LENGTH = 180;
+
+    private final JdbcConversationRepository repository;
+    private final KnowledgeRetriever knowledgeRetriever;
+    private final PromptFactory promptFactory;
+    private final ChatPort chatPort;
+    private final AppProperties properties;
+
+    public ChatService(
+            JdbcConversationRepository repository,
+            KnowledgeRetriever knowledgeRetriever,
+            PromptFactory promptFactory,
+            ChatPort chatPort,
+            AppProperties properties
+    ) {
+        this.repository = repository;
+        this.knowledgeRetriever = knowledgeRetriever;
+        this.promptFactory = promptFactory;
+        this.chatPort = chatPort;
+        this.properties = properties;
+    }
+
+    public Answer answer(UUID conversationId, String message) {
+        validateInput(conversationId, message);
+
+        PromptContext context = preparePrompt(conversationId, message);
+        String content = chatPort.chat(context.prompt());
+
+        repository.addMessage(conversationId, MessageRole.ASSISTANT, content, context.citations(), Map.of());
+        return new Answer(content, context.citations());
+    }
+
+    public Flux<String> streamAnswer(UUID conversationId, String message) {
+        validateInput(conversationId, message);
+
+        PromptContext context = preparePrompt(conversationId, message);
+        StringBuilder answer = new StringBuilder();
+
+        // 只有上游正常完成后才落助手消息，避免错误中断时保存半截回答。
+        return chatPort.stream(context.prompt())
+                .doOnNext(answer::append)
+                .doOnComplete(() -> repository.addMessage(
+                        conversationId,
+                        MessageRole.ASSISTANT,
+                        answer.toString(),
+                        context.citations(),
+                        Map.of()
+                ));
+    }
+
+    private PromptContext preparePrompt(UUID conversationId, String message) {
+        // 用户消息先落库，让后续历史窗口包含本轮问题并保持可审计的输入轨迹。
+        repository.addMessage(conversationId, MessageRole.USER, message, List.of(), Map.of());
+
+        List<ConversationMessage> history = loadHistory(conversationId);
+        List<RetrievalResult> retrievalResults = knowledgeRetriever.retrieve(message, properties.rag().topK());
+        List<Citation> citations = toCitations(retrievalResults);
+        String prompt = promptFactory.buildAnswerPrompt(history, retrievalResults, message);
+        return new PromptContext(prompt, citations);
+    }
+
+    private List<ConversationMessage> loadHistory(UUID conversationId) {
+        int historyWindow = properties.rag().historyWindow();
+        if (historyWindow <= 0) {
+            return List.of();
+        }
+        return repository.findRecentMessages(conversationId, historyWindow);
+    }
+
+    private List<Citation> toCitations(List<RetrievalResult> retrievalResults) {
+        // 检索结果转为 citation 时只保留短片段，避免消息 JSON 反复存储完整上下文。
+        return retrievalResults.stream()
+                .map(result -> new Citation(
+                        result.documentId(),
+                        result.filename(),
+                        result.chunkId(),
+                        snippet(result.content()),
+                        result.score()
+                ))
+                .toList();
+    }
+
+    private static String snippet(String content) {
+        String value = Objects.toString(content, "").trim();
+        if (value.isBlank()) {
+            return "（片段内容为空）";
+        }
+        if (value.length() <= MAX_SNIPPET_LENGTH) {
+            return value;
+        }
+        return value.substring(0, MAX_SNIPPET_LENGTH);
+    }
+
+    private static void validateInput(UUID conversationId, String message) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        requireText(message, "message");
+    }
+
+    private static void requireText(String value, String name) {
+        Objects.requireNonNull(value, name);
+        if (value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be blank");
+        }
+    }
+
+    private record PromptContext(String prompt, List<Citation> citations) {
+        private PromptContext {
+            citations = List.copyOf(citations);
+        }
+    }
+
+    public record Answer(String content, List<Citation> citations) {
+        public Answer {
+            Objects.requireNonNull(content, "content");
+            citations = citations == null ? List.of() : List.copyOf(citations);
+        }
+    }
+}
