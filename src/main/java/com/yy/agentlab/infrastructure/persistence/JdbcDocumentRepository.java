@@ -1,10 +1,12 @@
 package com.yy.agentlab.infrastructure.persistence;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yy.agentlab.domain.document.DocumentChunk;
 import com.yy.agentlab.domain.document.DocumentStatus;
 import com.yy.agentlab.domain.document.KnowledgeDocument;
 import com.yy.agentlab.infrastructure.vector.VectorSql;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -15,15 +17,19 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public class JdbcDocumentRepository {
 
     private static final RowMapper<KnowledgeDocument> DOCUMENT_ROW_MAPPER = JdbcDocumentRepository::mapDocument;
+    private static final TypeReference<Map<String, Object>> METADATA_TYPE = new TypeReference<>() {
+    };
 
     private final JdbcClient jdbcClient;
     private final ObjectMapper objectMapper;
+    private final RowMapper<DocumentChunk> chunkRowMapper = this::mapChunk;
 
     public JdbcDocumentRepository(JdbcClient jdbcClient, ObjectMapper objectMapper) {
         this.jdbcClient = jdbcClient;
@@ -112,6 +118,52 @@ public class JdbcDocumentRepository {
                 .list();
     }
 
+    public Optional<KnowledgeDocument> findById(UUID id) {
+        Objects.requireNonNull(id, "id");
+        return jdbcClient.sql("""
+                        SELECT *
+                        FROM knowledge_document
+                        WHERE id = :id
+                        """)
+                .param("id", id)
+                .query(DOCUMENT_ROW_MAPPER)
+                .optional();
+    }
+
+    public List<DocumentChunk> findChunksByDocumentId(UUID documentId) {
+        Objects.requireNonNull(documentId, "documentId");
+        return jdbcClient.sql("""
+                        SELECT id, document_id, chunk_index, content, token_count, metadata_json, created_at
+                        FROM document_chunk
+                        WHERE document_id = :documentId
+                        ORDER BY chunk_index ASC
+                        """)
+                .param("documentId", documentId)
+                .query(chunkRowMapper)
+                .list();
+    }
+
+    public void deleteChunks(UUID documentId) {
+        Objects.requireNonNull(documentId, "documentId");
+        jdbcClient.sql("""
+                        DELETE FROM document_chunk
+                        WHERE document_id = :documentId
+                        """)
+                .param("documentId", documentId)
+                .update();
+    }
+
+    public boolean deleteById(UUID id) {
+        Objects.requireNonNull(id, "id");
+        int updated = jdbcClient.sql("""
+                        DELETE FROM knowledge_document
+                        WHERE id = :id
+                        """)
+                .param("id", id)
+                .update();
+        return updated > 0;
+    }
+
     private static KnowledgeDocument mapDocument(ResultSet rs, int rowNum) throws SQLException {
         return new KnowledgeDocument(
                 rs.getObject("id", UUID.class),
@@ -123,6 +175,18 @@ public class JdbcDocumentRepository {
                 rs.getString("error_message"),
                 instant(rs, "created_at"),
                 instant(rs, "updated_at")
+        );
+    }
+
+    private DocumentChunk mapChunk(ResultSet rs, int rowNum) throws SQLException {
+        return new DocumentChunk(
+                rs.getObject("id", UUID.class),
+                rs.getObject("document_id", UUID.class),
+                rs.getInt("chunk_index"),
+                rs.getString("content"),
+                rs.getInt("token_count"),
+                readJson(rs.getString("metadata_json")),
+                instant(rs, "created_at")
         );
     }
 
@@ -151,6 +215,14 @@ public class JdbcDocumentRepository {
             return objectMapper.writeValueAsString(metadata);
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Failed to serialize chunk metadata", ex);
+        }
+    }
+
+    private Map<String, Object> readJson(String json) {
+        try {
+            return objectMapper.readValue(json, METADATA_TYPE);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Failed to deserialize chunk metadata_json from JSONB", ex);
         }
     }
 }

@@ -15,8 +15,10 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 @Service
 public class DocumentIngestionService {
@@ -56,33 +58,7 @@ public class DocumentIngestionService {
             // 状态先从 PENDING 推进到 INDEXING，便于列表接口反映当前索引进度。
             repository.updateStatus(document.id(), DocumentStatus.INDEXING, null);
 
-            ParsedDocument parsedDocument = documentParser.parse(storedFile);
-            ChunkSplitter splitter = new ChunkSplitter(properties.rag().chunkSize(), properties.rag().chunkOverlap());
-            List<String> chunks = splitter.split(parsedDocument.text());
-            if (chunks.isEmpty()) {
-                throw new IllegalStateException("No extractable text");
-            }
-
-            List<float[]> embeddings = embeddingPort.embedAll(chunks);
-
-            // embedding 与 chunk 必须一一对应，否则会导致向量检索命中错误内容。
-            if (embeddings.size() != chunks.size()) {
-                throw new IllegalStateException("Embedding count does not match chunk count");
-            }
-
-            for (int index = 0; index < chunks.size(); index++) {
-                String content = chunks.get(index);
-                repository.insertChunk(
-                        document.id(),
-                        index,
-                        content,
-                        tokenCount(content),
-                        Map.of("filename", document.filename(), "chunkIndex", index),
-                        embeddings.get(index)
-                );
-            }
-
-            repository.updateStatus(document.id(), DocumentStatus.READY, null);
+            indexStoredFile(document, storedFile);
             // 只在 READY 已写入后计为一次真正成功的 ingest。
             meterRegistry.counter("agent_lab.document.ingest.success").increment();
             return readyDocument(document);
@@ -97,6 +73,59 @@ public class DocumentIngestionService {
         } finally {
             sample.stop(meterRegistry.timer("agent_lab.document.ingest"));
         }
+    }
+
+    public KnowledgeDocument retry(UUID documentId) {
+        KnowledgeDocument document = repository.findById(documentId)
+                .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
+        Timer.Sample sample = Timer.start(meterRegistry);
+        try {
+            repository.deleteChunks(document.id());
+            repository.updateStatus(document.id(), DocumentStatus.INDEXING, null);
+            StoredFile storedFile = new StoredFile(
+                    document.filename(),
+                    document.contentType(),
+                    document.fileSize(),
+                    Path.of(document.storagePath())
+            );
+            indexStoredFile(document, storedFile);
+            meterRegistry.counter("agent_lab.document.retry.success").increment();
+            return readyDocument(document);
+        } catch (RuntimeException ex) {
+            meterRegistry.counter("agent_lab.document.retry.failure").increment();
+            markFailed(document, ex);
+            throw ex;
+        } finally {
+            sample.stop(meterRegistry.timer("agent_lab.document.retry"));
+        }
+    }
+
+    private void indexStoredFile(KnowledgeDocument document, StoredFile storedFile) {
+        ParsedDocument parsedDocument = documentParser.parse(storedFile);
+        ChunkSplitter splitter = new ChunkSplitter(properties.rag().chunkSize(), properties.rag().chunkOverlap());
+        List<String> chunks = splitter.split(parsedDocument.text());
+        if (chunks.isEmpty()) {
+            throw new IllegalStateException("No extractable text");
+        }
+
+        List<float[]> embeddings = embeddingPort.embedAll(chunks);
+        // embedding 与 chunk 必须一一对应，否则会导致向量检索命中错误内容。
+        if (embeddings.size() != chunks.size()) {
+            throw new IllegalStateException("Embedding count does not match chunk count");
+        }
+
+        for (int index = 0; index < chunks.size(); index++) {
+            String content = chunks.get(index);
+            repository.insertChunk(
+                    document.id(),
+                    index,
+                    content,
+                    tokenCount(content),
+                    Map.of("filename", document.filename(), "chunkIndex", index),
+                    embeddings.get(index)
+            );
+        }
+        repository.updateStatus(document.id(), DocumentStatus.READY, null);
     }
 
     private StoredFile store(MultipartFile multipartFile) {

@@ -3,6 +3,7 @@ package com.yy.agentlab.infrastructure.persistence;
 import com.yy.agentlab.domain.conversation.Conversation;
 import com.yy.agentlab.domain.conversation.ConversationMessage;
 import com.yy.agentlab.domain.conversation.MessageRole;
+import com.yy.agentlab.domain.document.DocumentChunk;
 import com.yy.agentlab.domain.document.DocumentStatus;
 import com.yy.agentlab.domain.document.KnowledgeDocument;
 import com.yy.agentlab.domain.retrieval.Citation;
@@ -84,6 +85,39 @@ class JdbcRepositoryTest {
     }
 
     @Test
+    void returnsDocumentWithChunksAndDeletesDocumentCascade() {
+        KnowledgeDocument document = documentRepository.create("guide.md", "text/markdown", 30L, "files/guide.md");
+        documentRepository.insertChunk(document.id(), 0, "alpha beta", 2, Map.of("filename", "guide.md"), embedding(0.1f));
+        documentRepository.insertChunk(document.id(), 1, "gamma delta", 2, Map.of("filename", "guide.md"), embedding(0.2f));
+
+        assertThat(documentRepository.findById(document.id())).contains(document);
+        assertThat(documentRepository.findChunksByDocumentId(document.id()))
+                .extracting(DocumentChunk::chunkIndex)
+                .containsExactly(0, 1);
+
+        assertThat(documentRepository.deleteById(document.id())).isTrue();
+        assertThat(documentRepository.findById(document.id())).isEmpty();
+        Integer chunkCount = jdbcClient.sql("SELECT count(*) FROM document_chunk WHERE document_id = :id")
+                .param("id", document.id())
+                .query(Integer.class)
+                .single();
+        assertThat(chunkCount).isZero();
+    }
+
+    @Test
+    void deletesChunksWithoutDeletingDocumentForRetry() {
+        KnowledgeDocument document = documentRepository.create("retry.txt", "text/plain", 20L, "files/retry.txt");
+        documentRepository.insertChunk(document.id(), 0, "old chunk", 2, Map.of(), embedding(0.3f));
+
+        documentRepository.deleteChunks(document.id());
+        documentRepository.updateStatus(document.id(), DocumentStatus.INDEXING, null);
+
+        assertThat(documentRepository.findById(document.id())).isPresent();
+        assertThat(documentRepository.findChunksByDocumentId(document.id())).isEmpty();
+        assertThat(findDocumentStatus(document.id()).status()).isEqualTo(DocumentStatus.INDEXING);
+    }
+
+    @Test
     void storesConversationMessagesWithJsonbAndReturnsRecentMessagesChronologically() {
         Conversation conversation = conversationRepository.create("Task 6 chat");
         Citation citation = new Citation(UUID.randomUUID(), "handbook.pdf", UUID.randomUUID(), "important snippet", 0.92);
@@ -135,6 +169,12 @@ class JdbcRepositoryTest {
                         rs.getObject("updated_at", OffsetDateTime.class).toInstant()
                 ))
                 .single();
+    }
+
+    private static float[] embedding(float firstValue) {
+        float[] embedding = new float[1024];
+        embedding[0] = firstValue;
+        return embedding;
     }
 
     private record DocumentStatusRow(

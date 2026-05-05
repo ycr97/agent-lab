@@ -214,4 +214,36 @@ class DocumentIngestionServiceTest {
                 "Embedding count does not match chunk count");
         verify(repository, never()).insertChunk(any(), any(Integer.class), any(), any(Integer.class), any(), any());
     }
+
+    @Test
+    void retriesExistingDocumentByClearingChunksAndReindexingStoredFile() throws Exception {
+        KnowledgeDocument failedDocument = new KnowledgeDocument(
+                document.id(),
+                document.filename(),
+                document.contentType(),
+                document.fileSize(),
+                document.storagePath(),
+                DocumentStatus.FAILED,
+                "parse failed",
+                document.createdAt(),
+                document.updatedAt()
+        );
+        when(repository.findById(document.id())).thenReturn(java.util.Optional.of(failedDocument));
+        when(documentParser.parse(storedFile)).thenReturn(new ParsedDocument("alpha beta gamma"));
+        when(embeddingPort.embedAll(List.of("alpha beta", "gamma")))
+                .thenReturn(List.of(new float[]{1.0f}, new float[]{2.0f}));
+
+        KnowledgeDocument retried = service.retry(document.id());
+
+        assertThat(retried.status()).isEqualTo(DocumentStatus.READY);
+        var ordered = inOrder(repository, documentParser, embeddingPort);
+        ordered.verify(repository).findById(document.id());
+        ordered.verify(repository).deleteChunks(document.id());
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
+        ordered.verify(documentParser).parse(storedFile);
+        ordered.verify(embeddingPort).embedAll(List.of("alpha beta", "gamma"));
+        ordered.verify(repository).insertChunk(eq(document.id()), eq(0), eq("alpha beta"), eq(2), any(), eq(new float[]{1.0f}));
+        ordered.verify(repository).insertChunk(eq(document.id()), eq(1), eq("gamma"), eq(1), any(), eq(new float[]{2.0f}));
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.READY, null);
+    }
 }
