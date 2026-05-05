@@ -91,9 +91,16 @@ class JdbcRepositoryTest {
         documentRepository.insertChunk(document.id(), 1, "gamma delta", 2, Map.of("filename", "guide.md"), embedding(0.2f));
 
         assertThat(documentRepository.findById(document.id())).contains(document);
-        assertThat(documentRepository.findChunksByDocumentId(document.id()))
+        List<DocumentChunk> chunks = documentRepository.findChunksByDocumentId(document.id());
+        assertThat(chunks)
                 .extracting(DocumentChunk::chunkIndex)
                 .containsExactly(0, 1);
+        assertThat(chunks)
+                .extracting(DocumentChunk::metadata)
+                .containsExactly(
+                        Map.of("filename", "guide.md"),
+                        Map.of("filename", "guide.md")
+                );
 
         assertThat(documentRepository.deleteById(document.id())).isTrue();
         assertThat(documentRepository.findById(document.id())).isEmpty();

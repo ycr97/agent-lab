@@ -11,7 +11,11 @@ import com.yy.agentlab.infrastructure.file.LocalFileStorage;
 import com.yy.agentlab.infrastructure.persistence.JdbcDocumentRepository;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -29,16 +33,28 @@ public class DocumentIngestionService {
     private final EmbeddingPort embeddingPort;
     private final AppProperties properties;
     private final MeterRegistry meterRegistry;
+    private final TransactionOperations transactionOperations;
 
+    @Autowired
     public DocumentIngestionService(JdbcDocumentRepository repository, LocalFileStorage localFileStorage,
                                     DocumentParser documentParser, EmbeddingPort embeddingPort,
-                                    AppProperties properties, MeterRegistry meterRegistry) {
+                                    AppProperties properties, MeterRegistry meterRegistry,
+                                    PlatformTransactionManager transactionManager) {
+        this(repository, localFileStorage, documentParser, embeddingPort, properties, meterRegistry,
+                new TransactionTemplate(transactionManager));
+    }
+
+    DocumentIngestionService(JdbcDocumentRepository repository, LocalFileStorage localFileStorage,
+                             DocumentParser documentParser, EmbeddingPort embeddingPort,
+                             AppProperties properties, MeterRegistry meterRegistry,
+                             TransactionOperations transactionOperations) {
         this.repository = repository;
         this.localFileStorage = localFileStorage;
         this.documentParser = documentParser;
         this.embeddingPort = embeddingPort;
         this.properties = properties;
         this.meterRegistry = meterRegistry;
+        this.transactionOperations = transactionOperations;
     }
 
     public KnowledgeDocument ingest(MultipartFile multipartFile) {
@@ -58,7 +74,9 @@ public class DocumentIngestionService {
             // 状态先从 PENDING 推进到 INDEXING，便于列表接口反映当前索引进度。
             repository.updateStatus(document.id(), DocumentStatus.INDEXING, null);
 
-            indexStoredFile(document, storedFile);
+            List<PreparedChunk> preparedChunks = prepareIndex(document, storedFile);
+            insertChunks(document, preparedChunks);
+            repository.updateStatus(document.id(), DocumentStatus.READY, null);
             // 只在 READY 已写入后计为一次真正成功的 ingest。
             meterRegistry.counter("agent_lab.document.ingest.success").increment();
             return readyDocument(document);
@@ -78,9 +96,11 @@ public class DocumentIngestionService {
     public KnowledgeDocument retry(UUID documentId) {
         KnowledgeDocument document = repository.findById(documentId)
                 .orElseThrow(() -> new IllegalArgumentException("Document not found: " + documentId));
+        if (document.status() != DocumentStatus.FAILED) {
+            throw new IllegalStateException("Document is not failed: " + documentId);
+        }
         Timer.Sample sample = Timer.start(meterRegistry);
         try {
-            repository.deleteChunks(document.id());
             repository.updateStatus(document.id(), DocumentStatus.INDEXING, null);
             StoredFile storedFile = new StoredFile(
                     document.filename(),
@@ -88,7 +108,8 @@ public class DocumentIngestionService {
                     document.fileSize(),
                     Path.of(document.storagePath())
             );
-            indexStoredFile(document, storedFile);
+            List<PreparedChunk> preparedChunks = prepareIndex(document, storedFile);
+            transactionOperations.executeWithoutResult(status -> replaceIndex(document, preparedChunks));
             meterRegistry.counter("agent_lab.document.retry.success").increment();
             return readyDocument(document);
         } catch (RuntimeException ex) {
@@ -100,7 +121,7 @@ public class DocumentIngestionService {
         }
     }
 
-    private void indexStoredFile(KnowledgeDocument document, StoredFile storedFile) {
+    private List<PreparedChunk> prepareIndex(KnowledgeDocument document, StoredFile storedFile) {
         ParsedDocument parsedDocument = documentParser.parse(storedFile);
         ChunkSplitter splitter = new ChunkSplitter(properties.rag().chunkSize(), properties.rag().chunkOverlap());
         List<String> chunks = splitter.split(parsedDocument.text());
@@ -114,18 +135,37 @@ public class DocumentIngestionService {
             throw new IllegalStateException("Embedding count does not match chunk count");
         }
 
-        for (int index = 0; index < chunks.size(); index++) {
-            String content = chunks.get(index);
+        return java.util.stream.IntStream.range(0, chunks.size())
+                .mapToObj(index -> {
+                    String content = chunks.get(index);
+                    return new PreparedChunk(
+                            index,
+                            content,
+                            tokenCount(content),
+                            Map.of("filename", document.filename(), "chunkIndex", index),
+                            embeddings.get(index)
+                    );
+                })
+                .toList();
+    }
+
+    private void replaceIndex(KnowledgeDocument document, List<PreparedChunk> preparedChunks) {
+        repository.deleteChunks(document.id());
+        insertChunks(document, preparedChunks);
+        repository.updateStatus(document.id(), DocumentStatus.READY, null);
+    }
+
+    private void insertChunks(KnowledgeDocument document, List<PreparedChunk> preparedChunks) {
+        for (PreparedChunk chunk : preparedChunks) {
             repository.insertChunk(
                     document.id(),
-                    index,
-                    content,
-                    tokenCount(content),
-                    Map.of("filename", document.filename(), "chunkIndex", index),
-                    embeddings.get(index)
+                    chunk.chunkIndex(),
+                    chunk.content(),
+                    chunk.tokenCount(),
+                    chunk.metadata(),
+                    chunk.embedding()
             );
         }
-        repository.updateStatus(document.id(), DocumentStatus.READY, null);
     }
 
     private StoredFile store(MultipartFile multipartFile) {
@@ -163,5 +203,14 @@ public class DocumentIngestionService {
         } catch (RuntimeException statusUpdateFailure) {
             originalFailure.addSuppressed(statusUpdateFailure);
         }
+    }
+
+    private record PreparedChunk(
+            int chunkIndex,
+            String content,
+            int tokenCount,
+            Map<String, Object> metadata,
+            float[] embedding
+    ) {
     }
 }

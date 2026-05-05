@@ -72,7 +72,13 @@ class DocumentIngestionServiceTest {
                 documentParser,
                 embeddingPort,
                 properties,
-                meterRegistry
+                meterRegistry,
+                new org.springframework.transaction.support.TransactionOperations() {
+                    @Override
+                    public <T> T execute(org.springframework.transaction.support.TransactionCallback<T> action) {
+                        return action.doInTransaction(null);
+                    }
+                }
         );
         multipartFile = new MockMultipartFile("file", "notes.txt", "text/plain", "ignored".getBytes());
         storedFile = new StoredFile("notes.txt", "text/plain", 42L, Path.of("/tmp/agent-lab-test/notes.txt"));
@@ -238,12 +244,67 @@ class DocumentIngestionServiceTest {
         assertThat(retried.status()).isEqualTo(DocumentStatus.READY);
         var ordered = inOrder(repository, documentParser, embeddingPort);
         ordered.verify(repository).findById(document.id());
-        ordered.verify(repository).deleteChunks(document.id());
         ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
         ordered.verify(documentParser).parse(storedFile);
         ordered.verify(embeddingPort).embedAll(List.of("alpha beta", "gamma"));
+        ordered.verify(repository).deleteChunks(document.id());
         ordered.verify(repository).insertChunk(eq(document.id()), eq(0), eq("alpha beta"), eq(2), any(), eq(new float[]{1.0f}));
         ordered.verify(repository).insertChunk(eq(document.id()), eq(1), eq("gamma"), eq(1), any(), eq(new float[]{2.0f}));
         ordered.verify(repository).updateStatus(document.id(), DocumentStatus.READY, null);
+    }
+
+    @Test
+    void rejectsRetryWhenDocumentIsNotFailed() {
+        KnowledgeDocument readyDocument = new KnowledgeDocument(
+                document.id(),
+                document.filename(),
+                document.contentType(),
+                document.fileSize(),
+                document.storagePath(),
+                DocumentStatus.READY,
+                null,
+                document.createdAt(),
+                document.updatedAt()
+        );
+        when(repository.findById(document.id())).thenReturn(java.util.Optional.of(readyDocument));
+
+        assertThatThrownBy(() -> service.retry(document.id()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Document is not failed: " + document.id());
+
+        verify(repository, never()).deleteChunks(any());
+        verify(repository, never()).updateStatus(eq(document.id()), any(DocumentStatus.class), any());
+        verify(documentParser, never()).parse(any());
+        verify(embeddingPort, never()).embedAll(any());
+    }
+
+    @Test
+    void keepsExistingChunksWhenRetryParsingFails() throws Exception {
+        IllegalStateException parseFailure = new IllegalStateException("parse failed again");
+        KnowledgeDocument failedDocument = new KnowledgeDocument(
+                document.id(),
+                document.filename(),
+                document.contentType(),
+                document.fileSize(),
+                document.storagePath(),
+                DocumentStatus.FAILED,
+                "parse failed",
+                document.createdAt(),
+                document.updatedAt()
+        );
+        when(repository.findById(document.id())).thenReturn(java.util.Optional.of(failedDocument));
+        when(documentParser.parse(storedFile)).thenThrow(parseFailure);
+
+        assertThatThrownBy(() -> service.retry(document.id()))
+                .isSameAs(parseFailure);
+
+        var ordered = inOrder(repository, documentParser);
+        ordered.verify(repository).findById(document.id());
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.INDEXING, null);
+        ordered.verify(documentParser).parse(storedFile);
+        ordered.verify(repository).updateStatus(document.id(), DocumentStatus.FAILED, "parse failed again");
+        verify(repository, never()).deleteChunks(any());
+        verify(repository, never()).insertChunk(any(), any(Integer.class), any(), any(Integer.class), any(), any());
+        verify(embeddingPort, never()).embedAll(any());
     }
 }
