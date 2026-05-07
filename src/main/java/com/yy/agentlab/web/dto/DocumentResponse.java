@@ -3,6 +3,7 @@ package com.yy.agentlab.web.dto;
 import com.yy.agentlab.domain.document.DocumentStatus;
 import com.yy.agentlab.domain.document.KnowledgeDocument;
 
+import java.time.Instant;
 import java.util.UUID;
 
 public record DocumentResponse(
@@ -11,7 +12,9 @@ public record DocumentResponse(
         String contentType,
         long fileSize,
         DocumentStatus status,
-        String errorMessage
+        String errorMessage,
+        Instant createdAt,
+        Instant updatedAt
 ) {
 
     public static DocumentResponse from(KnowledgeDocument document) {
@@ -21,7 +24,9 @@ public record DocumentResponse(
                 document.contentType(),
                 document.fileSize(),
                 document.status(),
-                document.errorMessage()
+                document.errorMessage(),
+                document.createdAt(),
+                document.updatedAt()
         );
     }
 }

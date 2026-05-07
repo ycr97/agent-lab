@@ -10,19 +10,23 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class ApiExceptionHandler {
 
+    @ExceptionHandler(ApiException.class)
+    ResponseEntity<ErrorResponse> handleApiException(ApiException ex) {
+        return ResponseEntity.status(ex.status()).body(ErrorResponse.of(ex.code(), ex.getMessage()));
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     ResponseEntity<ErrorResponse> handleBadRequest(IllegalArgumentException ex) {
-        return ResponseEntity.badRequest().body(ErrorResponse.of("bad_request", ex.getMessage()));
+        return ResponseEntity.badRequest().body(ErrorResponse.of("INVALID_REQUEST", ex.getMessage()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex) {
-        return ResponseEntity.badRequest().body(ErrorResponse.of("validation_failed", "Request validation failed"));
+        return ResponseEntity.badRequest().body(ErrorResponse.of("VALIDATION_FAILED", "Request validation failed"));
     }
 
     @ExceptionHandler(IllegalStateException.class)
     ResponseEntity<ErrorResponse> handleConflict(IllegalStateException ex) {
-        // 领域状态不允许继续执行时映射为 409，避免被误判成请求格式错误。
-        return ResponseEntity.status(HttpStatus.CONFLICT).body(ErrorResponse.of("operation_failed", ex.getMessage()));
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(ErrorResponse.of("OPERATION_FAILED", ex.getMessage()));
     }
 }

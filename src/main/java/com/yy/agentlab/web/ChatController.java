@@ -6,17 +6,25 @@ import com.yy.agentlab.application.ConversationService;
 import com.yy.agentlab.domain.conversation.Conversation;
 import com.yy.agentlab.web.dto.ChatRequest;
 import com.yy.agentlab.web.dto.ChatResponse;
+import com.yy.agentlab.web.dto.ConversationDetailResponse;
+import com.yy.agentlab.web.dto.ConversationResponse;
 import com.yy.agentlab.web.dto.CreateConversationResponse;
+import com.yy.agentlab.web.dto.MessageResponse;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.BaseSubscriber;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -37,6 +45,34 @@ public class ChatController {
     public CreateConversationResponse createConversation() {
         Conversation conversation = conversationService.createConversation();
         return new CreateConversationResponse(conversation.id(), conversation.title());
+    }
+
+    @GetMapping
+    public List<ConversationResponse> listConversations() {
+        return conversationService.listConversations().stream()
+                .map(ConversationResponse::from)
+                .toList();
+    }
+
+    @GetMapping("/{conversationId}")
+    public ConversationDetailResponse getConversation(@PathVariable UUID conversationId) {
+        return ConversationDetailResponse.from(
+                conversationService.getConversation(conversationId),
+                conversationService.listMessages(conversationId)
+        );
+    }
+
+    @GetMapping("/{conversationId}/messages")
+    public List<MessageResponse> listMessages(@PathVariable UUID conversationId) {
+        return conversationService.listMessages(conversationId).stream()
+                .map(MessageResponse::from)
+                .toList();
+    }
+
+    @DeleteMapping("/{conversationId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteConversation(@PathVariable UUID conversationId) {
+        conversationService.deleteConversation(conversationId);
     }
 
     @PostMapping("/{conversationId}/messages")

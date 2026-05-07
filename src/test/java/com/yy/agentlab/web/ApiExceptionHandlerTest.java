@@ -14,6 +14,21 @@ class ApiExceptionHandlerTest {
     private final ApiExceptionHandler handler = new ApiExceptionHandler();
 
     @Test
+    void mapsApiExceptionToConfiguredStatusAndCode() {
+        ResponseEntity<ErrorResponse> response = handler.handleApiException(
+                new ApiException(HttpStatus.NOT_FOUND, "DOCUMENT_NOT_FOUND", "Document not found")
+        );
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getBody())
+                .isNotNull()
+                .satisfies(body -> {
+                    assertThat(body.code()).isEqualTo("DOCUMENT_NOT_FOUND");
+                    assertThat(body.message()).isEqualTo("Document not found");
+                });
+    }
+
+    @Test
     void mapsIllegalArgumentToBadRequest() {
         ResponseEntity<ErrorResponse> response = handler.handleBadRequest(new IllegalArgumentException("missing file"));
 
@@ -21,7 +36,7 @@ class ApiExceptionHandlerTest {
         assertThat(response.getBody())
                 .isNotNull()
                 .satisfies(body -> {
-                    assertThat(body.code()).isEqualTo("bad_request");
+                    assertThat(body.code()).isEqualTo("INVALID_REQUEST");
                     assertThat(body.message()).isEqualTo("missing file");
                     assertThat(body.timestamp()).isNotNull();
                 });
@@ -35,7 +50,7 @@ class ApiExceptionHandlerTest {
         assertThat(response.getBody())
                 .isNotNull()
                 .satisfies(body -> {
-                    assertThat(body.code()).isEqualTo("validation_failed");
+                    assertThat(body.code()).isEqualTo("VALIDATION_FAILED");
                     assertThat(body.message()).isEqualTo("Request validation failed");
                     assertThat(body.timestamp()).isNotNull();
                 });
@@ -49,7 +64,7 @@ class ApiExceptionHandlerTest {
         assertThat(response.getBody())
                 .isNotNull()
                 .satisfies(body -> {
-                    assertThat(body.code()).isEqualTo("operation_failed");
+                    assertThat(body.code()).isEqualTo("OPERATION_FAILED");
                     assertThat(body.message()).isEqualTo("conversation closed");
                     assertThat(body.timestamp()).isNotNull();
                 });
