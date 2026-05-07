@@ -1,26 +1,30 @@
 package com.yy.agentlab.web;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
 
 import java.io.IOException;
+import java.util.Map;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ChatSseStreamSessionTest {
 
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
     @Test
     void disposesUpstreamWhenTokenSendFails() {
         TestEmitter emitter = new TestEmitter(2);
-        ChatSseStreamSession session = new ChatSseStreamSession(emitter);
+        ChatSseStreamSession session = new ChatSseStreamSession(emitter, objectMapper);
         TestDisposable upstream = new TestDisposable();
 
-        assertThat(session.sendRetrievalStarted()).isTrue();
+        assertThat(session.sendEvent("retrieval_started", Map.of("status", "started"))).isTrue();
         session.bind(upstream);
 
-        session.sendToken("hello");
+        session.sendEvent("token", Map.of("content", "hello"));
 
         assertThat(upstream.disposed).isTrue();
         assertThat(emitter.completeError).isInstanceOf(IOException.class);
@@ -35,14 +39,14 @@ class ChatSseStreamSessionTest {
     @Test
     void timeoutDisposesUpstreamAndIgnoresLateTokens() {
         TestEmitter emitter = new TestEmitter();
-        ChatSseStreamSession session = new ChatSseStreamSession(emitter);
+        ChatSseStreamSession session = new ChatSseStreamSession(emitter, objectMapper);
         TestDisposable upstream = new TestDisposable();
 
-        assertThat(session.sendRetrievalStarted()).isTrue();
+        assertThat(session.sendEvent("retrieval_started", Map.of("status", "started"))).isTrue();
         session.bind(upstream);
 
         emitter.triggerTimeout();
-        session.sendToken("late");
+        session.sendEvent("token", Map.of("content", "late"));
 
         assertThat(upstream.disposed).isTrue();
         assertThat(emitter.sendCount).isEqualTo(1);
@@ -51,11 +55,11 @@ class ChatSseStreamSessionTest {
     @Test
     void upstreamErrorSendsErrorEventThenCompletesWithOriginalError() {
         TestEmitter emitter = new TestEmitter();
-        ChatSseStreamSession session = new ChatSseStreamSession(emitter);
+        ChatSseStreamSession session = new ChatSseStreamSession(emitter, objectMapper);
         TestDisposable upstream = new TestDisposable();
         RuntimeException error = new RuntimeException("model failed");
 
-        assertThat(session.sendRetrievalStarted()).isTrue();
+        assertThat(session.sendEvent("retrieval_started", Map.of("status", "started"))).isTrue();
         session.bind(upstream);
 
         session.completeWithStreamError(error);

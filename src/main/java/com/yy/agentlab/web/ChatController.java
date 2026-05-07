@@ -1,7 +1,9 @@
 package com.yy.agentlab.web;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yy.agentlab.application.ChatService;
 import com.yy.agentlab.application.ChatService.Answer;
+import com.yy.agentlab.application.ChatStreamEvent;
 import com.yy.agentlab.application.ConversationService;
 import com.yy.agentlab.domain.conversation.Conversation;
 import com.yy.agentlab.web.dto.ChatRequest;
@@ -35,10 +37,12 @@ public class ChatController {
 
     private final ConversationService conversationService;
     private final ChatService chatService;
+    private final ObjectMapper objectMapper;
 
-    public ChatController(ConversationService conversationService, ChatService chatService) {
+    public ChatController(ConversationService conversationService, ChatService chatService, ObjectMapper objectMapper) {
         this.conversationService = conversationService;
         this.chatService = chatService;
+        this.objectMapper = objectMapper;
     }
 
     @PostMapping
@@ -84,25 +88,19 @@ public class ChatController {
     @PostMapping(value = "/{conversationId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public SseEmitter stream(@PathVariable UUID conversationId, @Valid @RequestBody ChatRequest request) {
         SseEmitter emitter = new SseEmitter(STREAM_TIMEOUT_MS);
-        ChatSseStreamSession session = new ChatSseStreamSession(emitter);
+        ChatSseStreamSession session = new ChatSseStreamSession(emitter, objectMapper);
 
-        // 首个事件发送失败时不订阅模型流，避免客户端已断开仍产生上游调用成本。
-        if (!session.sendRetrievalStarted()) {
-            return emitter;
-        }
-
-        chatService.streamAnswer(conversationId, request.message())
+        chatService.streamAnswerEvents(conversationId, request.message())
                 .subscribe(new BaseSubscriber<>() {
                     @Override
                     protected void hookOnSubscribe(org.reactivestreams.Subscription subscription) {
-                        // 订阅建立后立即托管给 SSE 会话，timeout/断连/send 失败都能反向取消上游。
                         session.bind(this);
                         subscription.request(Long.MAX_VALUE);
                     }
 
                     @Override
-                    protected void hookOnNext(String token) {
-                        session.sendToken(token);
+                    protected void hookOnNext(ChatStreamEvent event) {
+                        session.sendEvent(event.eventName(), event);
                     }
 
                     @Override

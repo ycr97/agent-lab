@@ -92,6 +92,34 @@ public class ChatService {
         });
     }
 
+    public Flux<ChatStreamEvent> streamAnswerEvents(UUID conversationId, String message) {
+        validateInput(conversationId, message);
+        return Flux.defer(() -> {
+            StringBuilder answer = new StringBuilder();
+            PromptContext context = preparePrompt(conversationId, message);
+            Flux<ChatStreamEvent> tokens = chatPort.stream(context.prompt())
+                    .doOnNext(answer::append)
+                    .map(ChatStreamEvent.Token::new);
+
+            return Flux.concat(
+                    Flux.just(new ChatStreamEvent.RetrievalStarted(), new ChatStreamEvent.RetrievalCompleted(context.citations())),
+                    tokens,
+                    Flux.defer(() -> {
+                        String content = answer.toString();
+                        requireNonBlankResponse(content);
+                        ConversationMessage assistant = repository.addMessage(
+                                conversationId,
+                                MessageRole.ASSISTANT,
+                                content,
+                                context.citations(),
+                                Map.of()
+                        );
+                        return Flux.just(new ChatStreamEvent.Completed(assistant.id(), context.citations()));
+                    })
+            );
+        });
+    }
+
     private PromptContext preparePrompt(UUID conversationId, String message) {
         List<ConversationMessage> history = loadHistory(conversationId);
         // 先读取上一轮历史，再在调用模型前落库本轮用户消息，避免问题在 history 与 user question 中重复。
