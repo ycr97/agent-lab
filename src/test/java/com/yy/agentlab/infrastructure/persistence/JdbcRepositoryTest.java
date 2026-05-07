@@ -162,6 +162,35 @@ class JdbcRepositoryTest {
         assertThat(recent.get(0).tokenUsage()).containsAllEntriesOf(tokenUsage);
     }
 
+    @Test
+    void listsFindsMessagesAndDeletesConversations() {
+        Conversation first = conversationRepository.create("First chat");
+        Conversation second = conversationRepository.create("Second chat");
+        ConversationMessage message = conversationRepository.addMessage(
+                first.id(),
+                MessageRole.USER,
+                "question",
+                List.of(),
+                Map.of()
+        );
+
+        assertThat(conversationRepository.findAll())
+                .extracting(Conversation::id)
+                .contains(first.id(), second.id());
+        assertThat(conversationRepository.findById(first.id()))
+                .isPresent()
+                .get()
+                .extracting(Conversation::id)
+                .isEqualTo(first.id());
+        assertThat(conversationRepository.findMessages(first.id()))
+                .extracting(ConversationMessage::id)
+                .containsExactly(message.id());
+
+        assertThat(conversationRepository.deleteById(first.id())).isTrue();
+        assertThat(conversationRepository.findById(first.id())).isEmpty();
+        assertThat(conversationRepository.findMessages(first.id())).isEmpty();
+    }
+
     private DocumentStatusRow findDocumentStatus(UUID id) {
         return jdbcClient.sql("""
                         SELECT status, error_message, created_at, updated_at

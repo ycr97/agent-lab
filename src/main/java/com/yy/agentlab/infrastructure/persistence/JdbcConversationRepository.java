@@ -18,6 +18,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 @Repository
@@ -65,7 +66,7 @@ public class JdbcConversationRepository {
         String citationsJson = writeJson(citations == null ? List.of() : citations, "citations_json");
         String tokenUsageJson = writeJson(tokenUsage == null ? Map.of() : tokenUsage, "token_usage_json");
 
-        return jdbcClient.sql("""
+        ConversationMessage message = jdbcClient.sql("""
                         INSERT INTO conversation_message
                             (conversation_id, role, content, citations_json, token_usage_json)
                         VALUES (
@@ -84,6 +85,16 @@ public class JdbcConversationRepository {
                 .param("tokenUsageJson", tokenUsageJson)
                 .query(this::mapMessage)
                 .single();
+
+        jdbcClient.sql("""
+                        UPDATE conversation
+                        SET updated_at = now()
+                        WHERE id = :conversationId
+                        """)
+                .param("conversationId", conversationId)
+                .update();
+
+        return message;
     }
 
     public List<ConversationMessage> findRecentMessages(UUID conversationId, int limit) {
@@ -108,6 +119,52 @@ public class JdbcConversationRepository {
         List<ConversationMessage> chronological = new ArrayList<>(messages);
         Collections.reverse(chronological);
         return List.copyOf(chronological);
+    }
+
+    public List<Conversation> findAll() {
+        return jdbcClient.sql("""
+                        SELECT *
+                        FROM conversation
+                        ORDER BY updated_at DESC, created_at DESC
+                        """)
+                .query(this::mapConversation)
+                .list();
+    }
+
+    public Optional<Conversation> findById(UUID id) {
+        Objects.requireNonNull(id, "id");
+        return jdbcClient.sql("""
+                        SELECT *
+                        FROM conversation
+                        WHERE id = :id
+                        """)
+                .param("id", id)
+                .query(this::mapConversation)
+                .optional();
+    }
+
+    public List<ConversationMessage> findMessages(UUID conversationId) {
+        Objects.requireNonNull(conversationId, "conversationId");
+        return jdbcClient.sql("""
+                        SELECT *
+                        FROM conversation_message
+                        WHERE conversation_id = :conversationId
+                        ORDER BY sequence ASC
+                        """)
+                .param("conversationId", conversationId)
+                .query(this::mapMessage)
+                .list();
+    }
+
+    public boolean deleteById(UUID id) {
+        Objects.requireNonNull(id, "id");
+        int updated = jdbcClient.sql("""
+                        DELETE FROM conversation
+                        WHERE id = :id
+                        """)
+                .param("id", id)
+                .update();
+        return updated > 0;
     }
 
     private Conversation mapConversation(ResultSet rs, int rowNum) throws SQLException {
