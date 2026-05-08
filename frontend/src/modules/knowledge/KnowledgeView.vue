@@ -1,23 +1,28 @@
 <template>
   <WorkbenchLayout>
     <template #context>
-      <div class="panel-pad">
-        <h2>知识库</h2>
-        <p>文档管理上下文。</p>
-      </div>
+      <DocumentList
+        :documents="documents.items"
+        :loading="documents.loading"
+        @refresh="documents.load"
+        @upload="documents.upload"
+        @retry="documents.retry"
+      />
     </template>
-    <div class="panel-pad">
-      <h1>Knowledge</h1>
-    </div>
+    <DocumentDetail :detail="documents.selected" />
   </WorkbenchLayout>
 </template>
 
 <script setup lang="ts">
+import { onMounted } from 'vue'
 import WorkbenchLayout from '@/layouts/WorkbenchLayout.vue'
-</script>
+import { useDocumentsStore } from '@/shared/stores/documents'
+import DocumentDetail from './components/DocumentDetail.vue'
+import DocumentList from './components/DocumentList.vue'
 
-<style scoped>
-.panel-pad {
-  padding: 20px;
-}
-</style>
+const documents = useDocumentsStore()
+
+onMounted(() => {
+  void documents.load()
+})
+</script>
