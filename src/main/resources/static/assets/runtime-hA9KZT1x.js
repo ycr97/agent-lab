@@ -1,0 +1,1 @@
+import{d as u,r as e}from"./index-Ba84Tpi5.js";import{r as n}from"./client-v1A1-Nu7.js";const m=u("runtime",()=>{const t=e(null),s=e(null);async function r(){const[a,o]=await Promise.all([n.status(),n.settings()]);t.value=a,s.value=o}return{status:t,settings:s,load:r}});export{m as u};

@@ -6,6 +6,7 @@ import com.yy.agentlab.infrastructure.vector.KnowledgeRetriever;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.transaction.PlatformTransactionManager;
 
 @SpringBootTest(properties = {
         "spring.ai.dashscope.api-key=test",
@@ -24,6 +25,9 @@ class AgentLabApplicationTests {
 
     @MockitoBean
     KnowledgeRetriever knowledgeRetriever;
+
+    @MockitoBean
+    PlatformTransactionManager transactionManager;
 
     @Test
     void contextLoads() {
